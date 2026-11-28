@@ -1,0 +1,94 @@
+DEFINE
+    /// Requests open at the end of the latest snapshot day in the current date filter (semi-additive: never summed across days). Source: fact_daily_backlog.
+    MEASURE 'Measure Table'[Open Requests] = VAR LastDay =
+    CALCULATE(
+        MAX(fact_daily_backlog[snapshot_date]),
+        REMOVEFILTERS(dim_agency),
+        REMOVEFILTERS(dim_borough),
+        REMOVEFILTERS(dim_age_band)
+    )
+RETURN
+    CALCULATE(
+        SUM(fact_daily_backlog[open_requests]),
+        Dim_Date[Date] = LastDay
+    )
+    /// Open requests aged 1-30 days on the latest day in view.
+    MEASURE 'Measure Table'[Normal Requests] = CALCULATE([Open Requests], dim_age_band[band_group] = "Normal")
+    /// Open requests aged 31-90 days on the latest day in view.
+    MEASURE 'Measure Table'[Overdue Requests] = CALCULATE([Open Requests], dim_age_band[band_group] = "Overdue")
+    /// Open requests aged over 90 days on the latest day in view.
+    MEASURE 'Measure Table'[Stale Requests] = CALCULATE([Open Requests], dim_age_band[band_group] = "Stale")
+    /// Open requests at the end of the day 7 days before the latest day in view.
+    MEASURE 'Measure Table'[Open Requests 7 Days Earlier] = VAR LastDay =
+    CALCULATE(
+        MAX(fact_daily_backlog[snapshot_date]),
+        REMOVEFILTERS(dim_agency),
+        REMOVEFILTERS(dim_borough),
+        REMOVEFILTERS(dim_age_band)
+    )
+RETURN
+    IF(
+        NOT ISBLANK(LastDay),
+        CALCULATE(
+            SUM(fact_daily_backlog[open_requests]),
+            Dim_Date[Date] = LastDay - 7
+        )
+    )
+    /// Open requests on the latest day minus 7 days earlier. Negative means the backlog shrank. Blank when the earlier day is outside the snapshot window.
+    MEASURE 'Measure Table'[Change vs 7 Days Earlier] = VAR PriorWeek = [Open Requests 7 Days Earlier]
+RETURN
+    IF(NOT ISBLANK(PriorWeek), [Open Requests] - PriorWeek)
+    /// Stale requests as a share of open requests on the latest day in view.
+    MEASURE 'Measure Table'[Stale Share] = DIVIDE([Stale Requests], [Open Requests])
+    /// Requests in the closure cohort (created 26 May to 26 Oct 2026, so each had at least 30 days to close).
+    MEASURE 'Measure Table'[Closure Cohort Requests] = CALCULATE(COUNTROWS(fact_requests), fact_requests[closure_cohort_flag] = TRUE())
+    /// Closure cohort requests closed within 30 days of creation.
+    MEASURE 'Measure Table'[Closed Within 30 Days] = CALCULATE(COUNTROWS(fact_requests), fact_requests[closure_cohort_flag] = TRUE(), fact_requests[closed_within_30d] = TRUE())
+    /// Share of the closure cohort closed within 30 days (target 30 days is our own assumption).
+    MEASURE 'Measure Table'[Closed Within 30 Days %] = DIVIDE(COALESCE([Closed Within 30 Days], 0), [Closure Cohort Requests])
+    /// Median days_to_close x 24 over closure cohort requests that have a close date.
+    MEASURE 'Measure Table'[Median Time to Close (hours)] = CALCULATE(
+    MEDIAN(fact_requests[days_to_close]),
+    fact_requests[closure_cohort_flag] = TRUE(),
+    NOT ISBLANK(fact_requests[days_to_close])
+) * 24
+    /// 90th percentile (inclusive) of days_to_close over closure cohort requests that have a close date.
+    MEASURE 'Measure Table'[P90 Time to Close (days)] = CALCULATE(
+    PERCENTILE.INC(fact_requests[days_to_close], 0.9),
+    fact_requests[closure_cohort_flag] = TRUE(),
+    NOT ISBLANK(fact_requests[days_to_close])
+)
+    /// Requests closed before they were created, or closed on/after 28 Nov 2026.
+    MEASURE 'Measure Table'[Date Issue Requests] = CALCULATE(COUNTROWS(fact_requests), fact_requests[date_issue_flag] = TRUE())
+    /// Requests open at the end of each day on the axis. Use on trend charts only: it is not meant to be summed across days (the daily table repeats each open request once per day it was open). Source: fact_daily_backlog.
+    MEASURE 'Measure Table'[Open Requests by Day] = SUM(fact_daily_backlog[open_requests])
+    /// Rank of a complaint type by number of closure cohort requests within the current filters (1 = most requests). Used only to keep the 15 largest complaint types on the page 2 chart.
+    MEASURE 'Measure Table'[Complaint Type Rank] = IF(
+    NOT ISBLANK([Closure Cohort Requests]),
+    RANKX(
+        ALLSELECTED(fact_requests[complaint_type]),
+        [Closure Cohort Requests],
+        ,
+        DESC,
+        Dense
+    )
+)
+
+EVALUATE
+    SUMMARIZECOLUMNS(
+        "Open Requests", [Open Requests],
+        "Normal Requests", [Normal Requests],
+        "Overdue Requests", [Overdue Requests],
+        "Stale Requests", [Stale Requests],
+        "Open Requests 7 Days Earlier", [Open Requests 7 Days Earlier],
+        "Change vs 7 Days Earlier", [Change vs 7 Days Earlier],
+        "Stale Share", [Stale Share],
+        "Closure Cohort Requests", [Closure Cohort Requests],
+        "Closed Within 30 Days", [Closed Within 30 Days],
+        "Closed Within 30 Days %", [Closed Within 30 Days %],
+        "Median Time to Close (hours)", [Median Time to Close (hours)],
+        "P90 Time to Close (days)", [P90 Time to Close (days)],
+        "Date Issue Requests", [Date Issue Requests],
+        "Open Requests by Day", [Open Requests by Day],
+        "Complaint Type Rank", [Complaint Type Rank]
+    )
